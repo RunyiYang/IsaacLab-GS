@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "isaaclab-gs"
+version = "0.1.0"
+description = "Deformable Gaussian appearance, particle binding, and tactile observations for Isaac Lab."
+requires-python = ">=3.12,<3.13"
+dependencies = ["numpy>=2,<3", "scipy>=1.15,<2", "pillow>=10", "plyfile>=1.1"]
+
+[project.optional-dependencies]
+mesh = ["trimesh>=4.6"]
+test = ["pytest>=8"]
+cuda-render = ["gsplat==1.5.3"]
+
+[project.scripts]
+isaaclab-gs = "isaaclab_gs.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["isaaclab_gs*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--import-mode=importlib"
+markers = ["kitless: requires neither Kit nor a GPU"]
+
+[tool.uv]
+package = true

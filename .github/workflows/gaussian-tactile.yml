@@ -1,0 +1,55 @@
+# Copyright (c) 2022-2026, The Isaac Lab Project Developers (https://github.com/isaac-sim/IsaacLab/blob/main/CONTRIBUTORS.md).
+# All rights reserved.
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+name: Gaussian tactile CPU validation
+
+on:
+  pull_request:
+    paths:
+      - "projects/gaussian_tactile/**"
+      - ".github/workflows/gaussian-tactile.yml"
+  push:
+    paths:
+      - "projects/gaussian_tactile/**"
+      - ".github/workflows/gaussian-tactile.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cpu-reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install the isolated project
+        run: uv sync --project projects/gaussian_tactile --extra test --locked
+      - name: Check numerical and data contracts
+        run: >-
+          uv run --project projects/gaussian_tactile --extra test --locked python -m pytest
+          --confcutdir=projects/gaussian_tactile -c projects/gaussian_tactile/pyproject.toml
+          projects/gaussian_tactile/tests
+      - name: Exercise press, hold, release, and rendering
+        run: >-
+          uv run --project projects/gaussian_tactile --locked isaaclab-gs demo
+          --output projects/gaussian_tactile/outputs/ci_press --steps 180 --save-every 30
+      - name: Validate recorded force and geometry
+        run: >-
+          uv run --project projects/gaussian_tactile --locked isaaclab-gs validate-run
+          projects/gaussian_tactile/outputs/ci_press --require-contact --require-release
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gaussian-tactile-cpu-reference
+          path: |
+            projects/gaussian_tactile/outputs/ci_press/run.json
+            projects/gaussian_tactile/outputs/ci_press/validation.json
+            projects/gaussian_tactile/outputs/ci_press/metrics.csv
+            projects/gaussian_tactile/outputs/ci_press/preview.gif

@@ -113,6 +113,13 @@ def _write_manifest(path: Path, payload: dict) -> None:
     temporary.replace(path)
 
 
+def _record_failure(path: Path, manifest: dict, error: BaseException) -> None:
+    """Persist a failure before a runtime launcher can terminate the process."""
+    manifest["status"] = "interrupted" if isinstance(error, KeyboardInterrupt) else "failed"
+    manifest["error"] = f"{type(error).__name__}: {error}"
+    _write_manifest(path, manifest)
+
+
 def _press_displacement(step: int, args: argparse.Namespace) -> tuple[float, float]:
     """A smooth approach, hold, and withdrawal trajectory in downward-positive metres."""
     duration = (args.steps - args.settle_steps) * args.dt
@@ -253,117 +260,127 @@ def main() -> None:
     _write_manifest(manifest_path, manifest)
     try:
         with launch_simulation(SimpleNamespace(sim=sim_cfg, scene=scene_cfg), args):
-            import isaaclab.sim as sim_utils
-            from isaaclab.scene import InteractiveScene
+            # Record outputs and failures before KitLauncher.close(), which may exit the process.
+            try:
+                import isaaclab.sim as sim_utils
+                from isaaclab.scene import InteractiveScene
 
-            sim = sim_utils.SimulationContext(sim_cfg)
-            scene = InteractiveScene(scene_cfg)
-            sim.reset()
-            initial = read_scene_state(scene)
-            if initial["particles"].shape != prepared.particles.shape or not np.allclose(
-                initial["particles"], prepared.particles, rtol=1e-5, atol=1e-6
-            ):
-                raise RuntimeError("Spawned particle order or world frame differs from the prepared binding.")
-            center = prepared.particles.mean(axis=0)
-            size = max(float(np.ptp(prepared.particles, axis=0).max()), 0.1)
-            eye = center + [2 * size, -2 * size, 1.5 * size]
-            sim.set_camera_view(eye=eye.tolist(), target=center.tolist())
-            camera = Camera.look_at(eye, center)
-            pad = scene["pad"]
-            commanded_pose = torch.as_tensor(
-                pad_initial_pose(prepared, cfg)[None], dtype=torch.float32, device=sim.device
-            )
-            commanded_velocity = torch.zeros((1, 6), dtype=torch.float32, device=sim.device)
-            initial_pad_z = float(commanded_pose[0, 2].item())
-            manifest["status"] = "running"
-            _write_manifest(manifest_path, manifest)
-
-            for step in range(args.steps + 1):
-                if step > 0:
-                    if not sim.is_running():
-                        manifest["status"] = "stopped"
-                        break
-                    if cfg.interaction == "kinematic":
-                        distance, speed = _press_displacement(step, args)
-                        commanded_pose[:, 2] = initial_pad_z - distance
-                        commanded_velocity[:, 2] = -speed
-                        torch.cuda.synchronize(sim.device)
-                        pad.write_root_link_pose_to_sim_index(root_pose=commanded_pose)
-                        pad.write_root_link_velocity_to_sim_index(root_velocity=commanded_velocity)
-                    scene.write_data_to_sim()
-                    sim.step(render=False)
-                    scene.update(cfg.dt_s)
-                    manifest["completed_steps"] = step
-                    if sim.is_rendering:
-                        sim.render()
-                if step % args.save_every and step != args.steps:
-                    continue
-
-                state = read_scene_state(scene)
-                deformed = deform_gaussians(binding, state["particles"], prepared.gaussians.covariances)
-                pad_rotation = Rotation.from_quat(state["pad_pose_xyzw"][3:]).as_matrix()
-                pad_surface = state["pad_pose_xyzw"][:3] - pad_rotation[:, 2] * (cfg.pad_size_m[2] / 2)
-                pose = PadPose(pad_surface, pad_rotation, (cfg.pad_size_m[0] / 2, cfg.pad_size_m[1] / 2))
-                pad_surface_velocity = state["pad_velocity_w"][:3] + np.cross(
-                    state["pad_velocity_w"][3:], pad_surface - state["pad_pose_xyzw"][:3]
+                sim = sim_utils.SimulationContext(sim_cfg)
+                scene = InteractiveScene(scene_cfg)
+                sim.reset()
+                initial = read_scene_state(scene)
+                if initial["particles"].shape != prepared.particles.shape or not np.allclose(
+                    initial["particles"], prepared.particles, rtol=1e-5, atol=1e-6
+                ):
+                    raise RuntimeError("Spawned particle order or world frame differs from the prepared binding.")
+                center = prepared.particles.mean(axis=0)
+                size = max(float(np.ptp(prepared.particles, axis=0).max()), 0.1)
+                eye = center + [2 * size, -2 * size, 1.5 * size]
+                sim.set_camera_view(eye=eye.tolist(), target=center.tolist())
+                camera = Camera.look_at(eye, center)
+                pad = scene["pad"]
+                commanded_pose = torch.as_tensor(
+                    pad_initial_pose(prepared, cfg)[None], dtype=torch.float32, device=sim.device
                 )
-                contacts = estimate_particle_pad_contacts(
-                    state["particles"],
-                    state["particle_velocities"],
-                    pose,
-                    particle_radius_m=prepared.particle_radius,
-                    stiffness_n_per_m=args.contact_stiffness,
-                    damping_n_s_per_m=args.contact_damping,
-                    pad_velocity_w=pad_surface_velocity,
-                    pad_angular_velocity_w=state["pad_velocity_w"][3:],
-                    friction_coefficient=cfg.friction_coefficient,
-                    max_penetration_m=maximum_penetration,
-                )
-                tactile = rasterizer.rasterize(contacts, pose)
-                frame_metrics = save_observation(
-                    args.output,
-                    step,
-                    step * cfg.dt_s,
-                    deformed_asset(prepared.gaussians, deformed),
-                    state["particles"],
-                    state["particle_velocities"],
-                    pose,
-                    tactile,
-                    camera,
-                    renderer=args.renderer,
-                    device=args.device,
-                    render=not args.no_render,
-                    extra_arrays={
-                        "particle_object_ids": prepared.particle_object_ids,
-                        "particle_mass": prepared.particle_mass,
-                        "particle_radius": prepared.particle_radius,
-                        "particle_colors": particle_colors,
-                        "pad_pose_xyzw": state["pad_pose_xyzw"],
-                        "pad_velocity_w": state["pad_velocity_w"],
-                        "physics_provenance": np.array("isaaclab_newton_implicit_mpm"),
-                    },
-                )
-                metrics.append(frame_metrics)
-                manifest["saved_frames"] += 1
+                commanded_velocity = torch.zeros((1, 6), dtype=torch.float32, device=sim.device)
+                initial_pad_z = float(commanded_pose[0, 2].item())
+                manifest["status"] = "running"
                 _write_manifest(manifest_path, manifest)
-                if step % (10 * args.save_every) == 0:
-                    print(
-                        f"Step {step}/{args.steps}: estimated normal force {tactile.normal_force_n:.4f} N", flush=True
+
+                for step in range(args.steps + 1):
+                    if step > 0:
+                        if not sim.is_running():
+                            manifest["status"] = "stopped"
+                            break
+                        if cfg.interaction == "kinematic":
+                            distance, speed = _press_displacement(step, args)
+                            commanded_pose[:, 2] = initial_pad_z - distance
+                            commanded_velocity[:, 2] = -speed
+                            torch.cuda.synchronize(sim.device)
+                            pad.write_root_link_pose_to_sim_index(root_pose=commanded_pose)
+                            pad.write_root_link_velocity_to_sim_index(root_velocity=commanded_velocity)
+                        scene.write_data_to_sim()
+                        sim.step(render=False)
+                        scene.update(cfg.dt_s)
+                        manifest["completed_steps"] = step
+                        if sim.is_rendering:
+                            sim.render()
+                    if step % args.save_every and step != args.steps:
+                        continue
+
+                    state = read_scene_state(scene)
+                    deformed = deform_gaussians(binding, state["particles"], prepared.gaussians.covariances)
+                    pad_rotation = Rotation.from_quat(state["pad_pose_xyzw"][3:]).as_matrix()
+                    pad_surface = state["pad_pose_xyzw"][:3] - pad_rotation[:, 2] * (cfg.pad_size_m[2] / 2)
+                    pose = PadPose(pad_surface, pad_rotation, (cfg.pad_size_m[0] / 2, cfg.pad_size_m[1] / 2))
+                    pad_surface_velocity = state["pad_velocity_w"][:3] + np.cross(
+                        state["pad_velocity_w"][3:], pad_surface - state["pad_pose_xyzw"][:3]
                     )
-            wp.synchronize_device(sim.device)
-            if manifest["status"] == "running":
-                manifest["status"] = "completed"
-            _write_manifest(manifest_path, manifest)
+                    contacts = estimate_particle_pad_contacts(
+                        state["particles"],
+                        state["particle_velocities"],
+                        pose,
+                        particle_radius_m=prepared.particle_radius,
+                        stiffness_n_per_m=args.contact_stiffness,
+                        damping_n_s_per_m=args.contact_damping,
+                        pad_velocity_w=pad_surface_velocity,
+                        pad_angular_velocity_w=state["pad_velocity_w"][3:],
+                        friction_coefficient=cfg.friction_coefficient,
+                        max_penetration_m=maximum_penetration,
+                    )
+                    tactile = rasterizer.rasterize(contacts, pose)
+                    frame_metrics = save_observation(
+                        args.output,
+                        step,
+                        step * cfg.dt_s,
+                        deformed_asset(prepared.gaussians, deformed),
+                        state["particles"],
+                        state["particle_velocities"],
+                        pose,
+                        tactile,
+                        camera,
+                        renderer=args.renderer,
+                        device=args.device,
+                        render=not args.no_render,
+                        extra_arrays={
+                            "particle_object_ids": prepared.particle_object_ids,
+                            "particle_mass": prepared.particle_mass,
+                            "particle_radius": prepared.particle_radius,
+                            "particle_colors": particle_colors,
+                            "pad_pose_xyzw": state["pad_pose_xyzw"],
+                            "pad_velocity_w": state["pad_velocity_w"],
+                            "physics_provenance": np.array("isaaclab_newton_implicit_mpm"),
+                        },
+                    )
+                    metrics.append(frame_metrics)
+                    manifest["saved_frames"] += 1
+                    _write_manifest(manifest_path, manifest)
+                    if step % (10 * args.save_every) == 0:
+                        print(
+                            f"Step {step}/{args.steps}: estimated normal force {tactile.normal_force_n:.4f} N",
+                            flush=True,
+                        )
+                wp.synchronize_device(sim.device)
+                (args.output / "metrics.json").write_text(
+                    json.dumps(metrics, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+                )
+                if not args.no_render:
+                    make_preview_gif(args.output, duration_ms=max(1, round(1000 * cfg.dt_s * args.save_every)))
+                if manifest["status"] == "running":
+                    manifest["status"] = "completed"
+                _write_manifest(manifest_path, manifest)
+                print(
+                    f"Saved {manifest['saved_frames']} frames to {args.output}. "
+                    "Tactile force is a geometric penalty estimate.",
+                    flush=True,
+                )
+            except (Exception, KeyboardInterrupt) as error:
+                _record_failure(manifest_path, manifest, error)
+                raise
     except (Exception, KeyboardInterrupt) as error:
-        manifest["status"] = "interrupted" if isinstance(error, KeyboardInterrupt) else "failed"
-        manifest["error"] = f"{type(error).__name__}: {error}"
-        _write_manifest(manifest_path, manifest)
+        # Also cover launcher initialization and teardown failures when control returns.
+        _record_failure(manifest_path, manifest, error)
         raise
-    _write_manifest(manifest_path, manifest)
-    (args.output / "metrics.json").write_text(json.dumps(metrics, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    if not args.no_render:
-        make_preview_gif(args.output, duration_ms=max(1, round(1000 * cfg.dt_s * args.save_every)))
-    print(f"Saved {manifest['saved_frames']} frames to {args.output}. Tactile force is a geometric penalty estimate.")
 
 
 if __name__ == "__main__":

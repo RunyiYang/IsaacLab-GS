@@ -4,6 +4,18 @@
 
 # Isaac Lab 3.1.0
 
+## IsaacLab-GS: deformable Gaussian appearance and tactile observations
+
+This fork includes an isolated [Gaussian tactile project](projects/gaussian_tactile/README.md):
+standard 3DGS PLY import, volumetric particle preparation, affine Gaussian deformation,
+linear-light color interpolation, anisotropic RGB/depth rendering, and mechanical tactile maps.
+The CPU press/hold/release reference is runnable without Isaac or CUDA. The Isaac Lab 3.1
+Newton MPM driver includes kinematic indentation and dynamic rigid/particle coupling, with
+its current GPU validation status stated explicitly.
+
+See the [execution plan](projects/gaussian_tactile/docs/EXECUTION_PLAN_ZH.md) and
+[validation record](projects/gaussian_tactile/docs/VALIDATION.md) before running experiments.
+
 [![IsaacSim](https://img.shields.io/badge/IsaacSim-6.2.0-silver.svg)](https://docs.isaacsim.omniverse.nvidia.com/latest/index.html)
 [![Python](https://img.shields.io/badge/python-3.12-blue.svg)](https://docs.python.org/3/whatsnew/3.12.html)
 [![Linux platform](https://img.shields.io/badge/platform-linux--64-orange.svg)](https://releases.ubuntu.com/22.04/)
